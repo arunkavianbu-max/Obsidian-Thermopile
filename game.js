@@ -36,6 +36,7 @@
     lastTimestamp: 0,
     elapsed: 0,
     isRunning: false,
+    gameOver: false,
     input: {
       left: false,
       right: false,
@@ -56,6 +57,16 @@
       initialized: false,
     },
     platforms: [],
+    effects: {
+      dust: [],
+    },
+    hazards: {
+      spikes: [],
+      lavaPools: [],
+      fallingRocks: [],
+      movingHazards: [],
+      rockSpawnTimer: 1.5,
+    },
     background: {
       embers: [],
       sparks: [],
@@ -329,6 +340,7 @@
           p.y = plat.y - cfg.height;
           if (!wasOnGround && p.vy > 120) {
             p.landTimer = cfg.landDuration;
+            spawnLandingDust(p.x, p.y + cfg.height);
           }
           p.vy = 0;
           p.onGround = true;
@@ -366,6 +378,51 @@
   }
 
   /**
+   * Spawn small dust particles when the player lands on a platform.
+   * @param {number} x
+   * @param {number} y
+   */
+  function spawnLandingDust(x, y) {
+    const count = 7;
+    for (let i = 0; i < count; i++) {
+      const dir = i % 2 === 0 ? -1 : 1;
+      state.effects.dust.push({
+        x: x + (Math.random() - 0.5) * 14,
+        y: y - 2,
+        vx: dir * (28 + Math.random() * 55),
+        vy: -(18 + Math.random() * 35),
+        radius: 2.2 + Math.random() * 2.5,
+        life: 0,
+        maxLife: 0.28 + Math.random() * 0.14,
+      });
+    }
+    // Cap dust array to keep performance constant
+    if (state.effects.dust.length > 40) {
+      state.effects.dust.splice(0, state.effects.dust.length - 40);
+    }
+  }
+
+  /**
+   * Update transient visual effects (landing dust).
+   * @param {number} dt
+   */
+  function updateEffects(dt) {
+    const dust = state.effects.dust;
+    for (let i = dust.length - 1; i >= 0; i--) {
+      const d = dust[i];
+      d.life += dt;
+      if (d.life >= d.maxLife) {
+        dust.splice(i, 1);
+        continue;
+      }
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vx *= 0.92;
+      d.vy += 45 * dt;
+    }
+  }
+
+  /**
    * Update game simulation by delta time (seconds).
    * @param {number} dt
    */
@@ -373,6 +430,7 @@
     state.elapsed += dt;
     updateBackground(dt);
     updatePlayer(dt);
+    updateEffects(dt);
   }
 
   /**
@@ -641,27 +699,33 @@
         bobY = Math.sin(t * 3.2) * 1.5;
         cloakLift = Math.sin(t * 2.4) * 1.5;
         break;
-      case "walk":
-        bobY = Math.abs(Math.sin(t * 11)) * -3;
-        lean = 0.08;
-        legSwing = Math.sin(t * 11) * 7;
-        armSwing = -Math.sin(t * 11) * 6;
-        cloakLift = 3 + Math.sin(t * 11) * 2;
+      case "walk": {
+        const speedRatio = Math.min(1, Math.abs(p.vx) / CONFIG.player.moveSpeed);
+        bobY = Math.abs(Math.sin(t * 11)) * -3 * speedRatio;
+        lean = 0.09 * speedRatio;
+        legSwing = Math.sin(t * 11) * 7.5 * speedRatio;
+        armSwing = -Math.sin(t * 11) * 6.5 * speedRatio;
+        cloakLift = (3 + Math.sin(t * 11) * 2) * speedRatio;
         break;
-      case "jump":
-        scaleX = 0.92;
-        scaleY = 1.08;
-        legSwing = 4;
-        armSwing = -7;
-        cloakLift = 7;
+      }
+      case "jump": {
+        const lift = Math.min(1, Math.abs(p.vy) / 560);
+        scaleX = 1 - 0.08 * lift;
+        scaleY = 1 + 0.09 * lift;
+        legSwing = 4 * lift;
+        armSwing = -7 * lift;
+        cloakLift = 7 * lift;
         break;
-      case "fall":
-        scaleX = 0.95;
-        scaleY = 1.04;
-        legSwing = -3;
+      }
+      case "fall": {
+        const drop = Math.min(1, Math.abs(p.vy) / 700);
+        scaleX = 1 - 0.05 * drop;
+        scaleY = 1 + 0.05 * drop;
+        legSwing = -3 * drop;
         armSwing = -9;
-        cloakLift = -6;
+        cloakLift = -6 - 3 * drop;
         break;
+      }
       case "land": {
         const landRatio = p.landTimer / cfg.landDuration;
         scaleX = 1 + 0.16 * landRatio;
@@ -684,6 +748,20 @@
     ctx.beginPath();
     ctx.arc(0, -24, 34, 0, Math.PI * 2);
     ctx.fill();
+
+    // Warm orange glow when near the lava surface
+    const lavaY = state.height * (1 - CONFIG.lavaHeightRatio);
+    const distToLava = Math.max(0, lavaY - bottomY);
+    if (distToLava < 140) {
+      const heat = 1 - distToLava / 140;
+      const lavaGlow = ctx.createRadialGradient(0, -10, 2, 0, -10, 38);
+      lavaGlow.addColorStop(0, `rgba(255, 115, 30, ${0.38 * heat})`);
+      lavaGlow.addColorStop(1, "rgba(255, 80, 10, 0)");
+      ctx.fillStyle = lavaGlow;
+      ctx.beginPath();
+      ctx.arc(0, -10, 38, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Flowing explorer cloak (back)
     ctx.fillStyle = "#b8292f";
@@ -749,6 +827,21 @@
   }
 
   /**
+   * Render transient visual effects (landing dust particles).
+   */
+  function renderEffects() {
+    const dust = state.effects.dust;
+    for (let i = 0; i < dust.length; i++) {
+      const d = dust[i];
+      const alpha = (1 - d.life / d.maxLife) * 0.65;
+      ctx.fillStyle = `rgba(210, 195, 185, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.radius * (1 + d.life * 1.5), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /**
    * Render the current frame to the 2D canvas.
    */
   function render() {
@@ -756,6 +849,7 @@
 
     renderBackground();
     renderPlatforms();
+    renderEffects();
     renderPlayer();
   }
 
