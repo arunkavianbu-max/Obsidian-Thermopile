@@ -55,6 +55,7 @@
       landTimer: 0,
       initialized: false,
     },
+    platforms: [],
     background: {
       embers: [],
       sparks: [],
@@ -87,18 +88,44 @@
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    buildPlatforms(width, height);
+
     if (!state.background.initialized) {
       initBackgroundParticles();
       state.background.initialized = true;
     }
 
     if (!state.player.initialized) {
-      const groundY = height * (1 - CONFIG.lavaHeightRatio) - 18;
-      state.player.x = width * 0.5;
-      state.player.y = groundY - CONFIG.player.height;
+      const startPlat = state.platforms[0];
+      state.player.x = startPlat.x + startPlat.w * 0.5;
+      state.player.y = startPlat.y - CONFIG.player.height;
       state.player.onGround = true;
       state.player.initialized = true;
     }
+  }
+
+  /**
+   * Build obsidian platforms (large, small, floating, elevated, with gaps).
+   * @param {number} width
+   * @param {number} height
+   */
+  function buildPlatforms(width, height) {
+    const baseY = height * (1 - CONFIG.lavaHeightRatio) - 20;
+
+    state.platforms = [
+      // Large starting platform (left)
+      { x: width * 0.03, y: baseY, w: width * 0.22, h: 24, type: "large" },
+      // Small stepping-stone platform over gap
+      { x: width * 0.30, y: baseY - 35, w: Math.max(76, width * 0.08), h: 20, type: "small" },
+      // Floating mid-air platform
+      { x: width * 0.43, y: baseY - 105, w: Math.max(100, width * 0.11), h: 20, type: "floating" },
+      // Large central obsidian bridge
+      { x: width * 0.58, y: baseY - 45, w: width * 0.20, h: 24, type: "large" },
+      // Elevated upper platform
+      { x: width * 0.72, y: baseY - 155, w: Math.max(110, width * 0.13), h: 20, type: "elevated" },
+      // Small high-right platform
+      { x: width * 0.87, y: baseY - 95, w: Math.max(80, width * 0.09), h: 20, type: "small" },
+    ];
   }
 
   /**
@@ -203,13 +230,14 @@
   }
 
   /**
-   * Update player physics, ground collision, and animation state.
+   * Update player physics, platform collision, and animation state.
    * @param {number} dt
    */
   function updatePlayer(dt) {
     const p = state.player;
     const cfg = CONFIG.player;
-    const groundY = state.height * (1 - CONFIG.lavaHeightRatio) - 18;
+    const halfW = cfg.width * 0.5;
+    const lavaY = state.height * (1 - CONFIG.lavaHeightRatio);
 
     // Horizontal movement with smooth acceleration & deceleration
     let moveDir = 0;
@@ -251,12 +279,8 @@
     // Gravity with terminal velocity clamp
     p.vy = Math.min(cfg.maxFallSpeed, p.vy + cfg.gravity * dt);
 
-    // Integrate position
+    // 1. Horizontal integration & solid platform collision
     p.x += p.vx * dt;
-    p.y += p.vy * dt;
-
-    // Clamp to horizontal and top screen boundaries
-    const halfW = cfg.width * 0.5;
     if (p.x < halfW) {
       p.x = halfW;
       p.vx = 0;
@@ -265,22 +289,65 @@
       p.vx = 0;
     }
 
+    for (let i = 0; i < state.platforms.length; i++) {
+      const plat = state.platforms[i];
+      if (
+        p.x + halfW > plat.x &&
+        p.x - halfW < plat.x + plat.w &&
+        p.y + cfg.height > plat.y &&
+        p.y < plat.y + plat.h
+      ) {
+        if (p.vx > 0) {
+          p.x = plat.x - halfW;
+          p.vx = 0;
+        } else if (p.vx < 0) {
+          p.x = plat.x + plat.w + halfW;
+          p.vx = 0;
+        }
+      }
+    }
+
+    // 2. Vertical integration & solid platform collision
+    const wasOnGround = p.onGround;
+    p.onGround = false;
+    p.y += p.vy * dt;
+
     if (p.y < 0) {
       p.y = 0;
       if (p.vy < 0) p.vy = 0;
     }
 
-    // Ground collision
-    const wasOnGround = p.onGround;
-    if (p.y + cfg.height >= groundY) {
-      p.y = groundY - cfg.height;
-      if (!wasOnGround && p.vy > 120) {
-        p.landTimer = cfg.landDuration;
+    for (let i = 0; i < state.platforms.length; i++) {
+      const plat = state.platforms[i];
+      if (
+        p.x + halfW > plat.x &&
+        p.x - halfW < plat.x + plat.w &&
+        p.y + cfg.height > plat.y &&
+        p.y < plat.y + plat.h
+      ) {
+        if (p.vy >= 0) {
+          p.y = plat.y - cfg.height;
+          if (!wasOnGround && p.vy > 120) {
+            p.landTimer = cfg.landDuration;
+          }
+          p.vy = 0;
+          p.onGround = true;
+        } else if (p.vy < 0) {
+          p.y = plat.y + plat.h;
+          p.vy = 0;
+        }
       }
+    }
+
+    // Respawn on starting platform if player falls into lava
+    if (p.y > lavaY + 24) {
+      const startPlat = state.platforms[0];
+      p.x = startPlat.x + startPlat.w * 0.5;
+      p.y = startPlat.y - cfg.height;
+      p.vx = 0;
       p.vy = 0;
       p.onGround = true;
-    } else {
-      p.onGround = false;
+      p.landTimer = 0;
     }
 
     // Animation state machine
@@ -522,18 +589,30 @@
   }
 
   /**
-   * Render a subtle obsidian quarry floor ledge for the player.
+   * Render all obsidian platforms with crystalline bevels and warm rim highlights.
    */
-  function renderQuarryFloor() {
-    const { width, height } = state;
-    const groundY = height * (1 - CONFIG.lavaHeightRatio) - 18;
+  function renderPlatforms() {
+    for (let i = 0; i < state.platforms.length; i++) {
+      const plat = state.platforms[i];
 
-    ctx.fillStyle = "#181422";
-    ctx.fillRect(0, groundY, width, 18);
+      // Subtle under-glow for floating/elevated platforms
+      if (plat.type === "floating" || plat.type === "elevated") {
+        ctx.fillStyle = "rgba(255, 110, 30, 0.14)";
+        ctx.fillRect(plat.x + 4, plat.y + plat.h, plat.w - 8, 6);
+      }
 
-    // Warm rim highlight along the top edge
-    ctx.fillStyle = "rgba(255, 130, 50, 0.35)";
-    ctx.fillRect(0, groundY, width, 2);
+      // Main obsidian body
+      ctx.fillStyle = "#161321";
+      ctx.fillRect(plat.x, plat.y, plat.w, plat.h);
+
+      // Faceted inner bevel
+      ctx.fillStyle = "#241f35";
+      ctx.fillRect(plat.x + 3, plat.y + 3, plat.w - 6, plat.h - 7);
+
+      // Top rim highlight for clear platform readability
+      ctx.fillStyle = plat.type === "floating" ? "#48e0e8" : "rgba(255, 140, 55, 0.65)";
+      ctx.fillRect(plat.x, plat.y, plat.w, 2.5);
+    }
   }
 
   /**
@@ -676,7 +755,7 @@
     if (!ctx) return;
 
     renderBackground();
-    renderQuarryFloor();
+    renderPlatforms();
     renderPlayer();
   }
 
