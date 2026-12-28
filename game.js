@@ -11,6 +11,14 @@
     emberCount: 55,
     sparkCount: 28,
     smokeCount: 22,
+    player: {
+      width: 32,
+      height: 48,
+      moveSpeed: 260,
+      jumpVelocity: -540,
+      gravity: 1350,
+      landDuration: 0.14,
+    },
   };
 
   /**
@@ -23,6 +31,23 @@
     lastTimestamp: 0,
     elapsed: 0,
     isRunning: false,
+    input: {
+      left: false,
+      right: false,
+      jump: false,
+    },
+    player: {
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      facing: 1, // 1 = right, -1 = left
+      onGround: false,
+      animState: "idle", // idle | walk | jump | fall | land
+      animTime: 0,
+      landTimer: 0,
+      initialized: false,
+    },
     background: {
       embers: [],
       sparks: [],
@@ -58,6 +83,14 @@
     if (!state.background.initialized) {
       initBackgroundParticles();
       state.background.initialized = true;
+    }
+
+    if (!state.player.initialized) {
+      const groundY = height * (1 - CONFIG.lavaHeightRatio) - 18;
+      state.player.x = width * 0.5;
+      state.player.y = groundY - CONFIG.player.height;
+      state.player.onGround = true;
+      state.player.initialized = true;
     }
   }
 
@@ -163,12 +196,79 @@
   }
 
   /**
+   * Update player physics, ground collision, and animation state.
+   * @param {number} dt
+   */
+  function updatePlayer(dt) {
+    const p = state.player;
+    const cfg = CONFIG.player;
+    const groundY = state.height * (1 - CONFIG.lavaHeightRatio) - 18;
+
+    // Horizontal movement
+    let moveDir = 0;
+    if (state.input.left) moveDir -= 1;
+    if (state.input.right) moveDir += 1;
+
+    p.vx = moveDir * cfg.moveSpeed;
+    if (moveDir !== 0) {
+      p.facing = moveDir;
+    }
+
+    // Jump
+    if (state.input.jump && p.onGround) {
+      p.vy = cfg.jumpVelocity;
+      p.onGround = false;
+      p.landTimer = 0;
+    }
+
+    // Gravity
+    p.vy += cfg.gravity * dt;
+
+    // Integrate position
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+
+    // Clamp to screen bounds
+    const halfW = cfg.width * 0.5;
+    if (p.x < halfW) p.x = halfW;
+    if (p.x > state.width - halfW) p.x = state.width - halfW;
+
+    // Ground collision
+    const wasOnGround = p.onGround;
+    if (p.y + cfg.height >= groundY) {
+      p.y = groundY - cfg.height;
+      if (!wasOnGround && p.vy > 120) {
+        p.landTimer = cfg.landDuration;
+      }
+      p.vy = 0;
+      p.onGround = true;
+    } else {
+      p.onGround = false;
+    }
+
+    // Animation state machine
+    if (p.landTimer > 0) {
+      p.landTimer = Math.max(0, p.landTimer - dt);
+      p.animState = "land";
+    } else if (!p.onGround) {
+      p.animState = p.vy < 0 ? "jump" : "fall";
+    } else if (Math.abs(p.vx) > 5) {
+      p.animState = "walk";
+    } else {
+      p.animState = "idle";
+    }
+
+    p.animTime += dt;
+  }
+
+  /**
    * Update game simulation by delta time (seconds).
    * @param {number} dt
    */
   function update(dt) {
     state.elapsed += dt;
     updateBackground(dt);
+    updatePlayer(dt);
   }
 
   /**
@@ -385,12 +485,162 @@
   }
 
   /**
+   * Render a subtle obsidian quarry floor ledge for the player.
+   */
+  function renderQuarryFloor() {
+    const { width, height } = state;
+    const groundY = height * (1 - CONFIG.lavaHeightRatio) - 18;
+
+    ctx.fillStyle = "#181422";
+    ctx.fillRect(0, groundY, width, 18);
+
+    // Warm rim highlight along the top edge
+    ctx.fillStyle = "rgba(255, 130, 50, 0.35)";
+    ctx.fillRect(0, groundY, width, 2);
+  }
+
+  /**
+   * Render the adventurer character with state-driven animations.
+   * Consistent appearance across all five levels.
+   */
+  function renderPlayer() {
+    const p = state.player;
+    const cfg = CONFIG.player;
+    const t = p.animTime;
+
+    const centerX = p.x;
+    const bottomY = p.y + cfg.height;
+
+    // Animation transforms
+    let scaleX = 1;
+    let scaleY = 1;
+    let bobY = 0;
+    let lean = 0;
+    let legSwing = 0;
+    let armSwing = 0;
+    let cloakLift = 0;
+
+    switch (p.animState) {
+      case "idle":
+        bobY = Math.sin(t * 3.2) * 1.5;
+        cloakLift = Math.sin(t * 2.4) * 1.5;
+        break;
+      case "walk":
+        bobY = Math.abs(Math.sin(t * 11)) * -3;
+        lean = 0.08;
+        legSwing = Math.sin(t * 11) * 7;
+        armSwing = -Math.sin(t * 11) * 6;
+        cloakLift = 3 + Math.sin(t * 11) * 2;
+        break;
+      case "jump":
+        scaleX = 0.92;
+        scaleY = 1.08;
+        legSwing = 4;
+        armSwing = -7;
+        cloakLift = 7;
+        break;
+      case "fall":
+        scaleX = 0.95;
+        scaleY = 1.04;
+        legSwing = -3;
+        armSwing = -9;
+        cloakLift = -6;
+        break;
+      case "land": {
+        const landRatio = p.landTimer / cfg.landDuration;
+        scaleX = 1 + 0.16 * landRatio;
+        scaleY = 1 - 0.16 * landRatio;
+        cloakLift = 4 * landRatio;
+        break;
+      }
+    }
+
+    ctx.save();
+    ctx.translate(centerX, bottomY);
+    ctx.scale(p.facing * scaleX, scaleY);
+    ctx.rotate(lean);
+
+    // Subtle cyan-amber aura so the character is always readable against dark obsidian
+    const aura = ctx.createRadialGradient(0, -24, 4, 0, -24, 34);
+    aura.addColorStop(0, "rgba(72, 224, 232, 0.22)");
+    aura.addColorStop(1, "rgba(72, 224, 232, 0)");
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, -24, 34, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Flowing explorer cloak (back)
+    ctx.fillStyle = "#b8292f";
+    ctx.beginPath();
+    ctx.moveTo(-4, -34 + bobY);
+    ctx.lineTo(-15 - cloakLift * 0.6, -12 + bobY - cloakLift * 0.3);
+    ctx.lineTo(-6, -10 + bobY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Back leg
+    ctx.fillStyle = "#262335";
+    ctx.fillRect(-5 - legSwing * 0.5, -14, 6, 14);
+    // Back boot
+    ctx.fillStyle = "#d99b43";
+    ctx.fillRect(-5 - legSwing * 0.5, -4, 7, 4);
+
+    // Front leg
+    ctx.fillStyle = "#343047";
+    ctx.fillRect(-1 + legSwing * 0.5, -14, 6, 14);
+    // Front boot
+    ctx.fillStyle = "#f2b857";
+    ctx.fillRect(-1 + legSwing * 0.5, -4, 7, 4);
+
+    // Thermopile core pack on back (glowing cyan)
+    ctx.fillStyle = "#1b2636";
+    ctx.fillRect(-10, -32 + bobY, 6, 14);
+    ctx.fillStyle = "#48e0e8";
+    ctx.fillRect(-9, -29 + bobY, 3, 8);
+
+    // Torso / adventurer tunic
+    ctx.fillStyle = "#d9383a";
+    ctx.fillRect(-7, -34 + bobY, 14, 20);
+    // Gold belt
+    ctx.fillStyle = "#f2b857";
+    ctx.fillRect(-7, -18 + bobY, 14, 3);
+
+    // Head & helmet/hood
+    ctx.fillStyle = "#e8dfd5";
+    ctx.beginPath();
+    ctx.arc(0, -40 + bobY, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Explorer hood/brim
+    ctx.fillStyle = "#b8292f";
+    ctx.beginPath();
+    ctx.arc(-1, -41 + bobY, 8.5, Math.PI * 0.85, Math.PI * 2.05);
+    ctx.fill();
+
+    // Glowing cyan visor/eye
+    ctx.fillStyle = "#48e0e8";
+    ctx.fillRect(2, -42 + bobY, 5, 3);
+
+    // Front arm
+    ctx.fillStyle = "#e8dfd5";
+    ctx.save();
+    ctx.translate(1, -31 + bobY);
+    ctx.rotate((armSwing * Math.PI) / 180 * 4);
+    ctx.fillRect(-2, 0, 5, 13);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  /**
    * Render the current frame to the 2D canvas.
    */
   function render() {
     if (!ctx) return;
 
     renderBackground();
+    renderQuarryFloor();
+    renderPlayer();
   }
 
   /**
@@ -415,6 +665,30 @@
   }
 
   /**
+   * Handle keyboard input for player movement and jumping.
+   * @param {KeyboardEvent} e
+   * @param {boolean} isDown
+   */
+  function handleKey(e, isDown) {
+    switch (e.code) {
+      case "ArrowLeft":
+      case "KeyA":
+        state.input.left = isDown;
+        break;
+      case "ArrowRight":
+      case "KeyD":
+        state.input.right = isDown;
+        break;
+      case "ArrowUp":
+      case "KeyW":
+      case "Space":
+        state.input.jump = isDown;
+        if (isDown) e.preventDefault();
+        break;
+    }
+  }
+
+  /**
    * Initialize canvas, event listeners, and start the game loop.
    */
   function init() {
@@ -425,6 +699,8 @@
 
     resizeCanvas();
     window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("keydown", (e) => handleKey(e, true));
+    window.addEventListener("keyup", (e) => handleKey(e, false));
 
     state.isRunning = true;
     window.requestAnimationFrame(loop);
