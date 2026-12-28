@@ -5,10 +5,12 @@
    * Core configuration for Obsidian Thermopile.
    */
   const CONFIG = {
-    backgroundColor: "#0b0b10",
-    gridColor: "rgba(255, 118, 48, 0.08)",
-    gridSize: 48,
+    backgroundColor: "#08070c",
     maxDeltaTime: 0.05, // Clamp dt to 50ms to prevent large jumps on tab switch
+    lavaHeightRatio: 0.14,
+    emberCount: 55,
+    sparkCount: 28,
+    smokeCount: 22,
   };
 
   /**
@@ -21,6 +23,12 @@
     lastTimestamp: 0,
     elapsed: 0,
     isRunning: false,
+    background: {
+      embers: [],
+      sparks: [],
+      smoke: [],
+      initialized: false,
+    },
   };
 
   const canvas = document.getElementById("gameCanvas");
