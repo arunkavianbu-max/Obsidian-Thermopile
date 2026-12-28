@@ -14,9 +14,14 @@
     player: {
       width: 32,
       height: 48,
-      moveSpeed: 260,
-      jumpVelocity: -540,
-      gravity: 1350,
+      moveSpeed: 280,
+      accel: 2600,
+      decel: 3000,
+      jumpVelocity: -560,
+      gravity: 1380,
+      maxFallSpeed: 900,
+      coyoteTime: 0.1,
+      jumpBufferTime: 0.1,
       landDuration: 0.14,
     },
   };
@@ -43,6 +48,8 @@
       vy: 0,
       facing: 1, // 1 = right, -1 = left
       onGround: false,
+      coyoteTimer: 0,
+      jumpBufferTimer: 0,
       animState: "idle", // idle | walk | jump | fall | land
       animTime: 0,
       landTimer: 0,
@@ -204,34 +211,64 @@
     const cfg = CONFIG.player;
     const groundY = state.height * (1 - CONFIG.lavaHeightRatio) - 18;
 
-    // Horizontal movement
+    // Horizontal movement with smooth acceleration & deceleration
     let moveDir = 0;
     if (state.input.left) moveDir -= 1;
     if (state.input.right) moveDir += 1;
 
-    p.vx = moveDir * cfg.moveSpeed;
+    const targetVx = moveDir * cfg.moveSpeed;
     if (moveDir !== 0) {
       p.facing = moveDir;
+      const step = cfg.accel * dt;
+      if (p.vx < targetVx) p.vx = Math.min(targetVx, p.vx + step);
+      else if (p.vx > targetVx) p.vx = Math.max(targetVx, p.vx - step);
+    } else {
+      const step = cfg.decel * dt;
+      if (p.vx > 0) p.vx = Math.max(0, p.vx - step);
+      else if (p.vx < 0) p.vx = Math.min(0, p.vx + step);
     }
 
-    // Jump
-    if (state.input.jump && p.onGround) {
+    // Coyote time & jump buffering
+    if (p.onGround) {
+      p.coyoteTimer = cfg.coyoteTime;
+    } else {
+      p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
+    }
+
+    if (p.jumpBufferTimer > 0) {
+      p.jumpBufferTimer = Math.max(0, p.jumpBufferTimer - dt);
+    }
+
+    // Execute jump if buffered and within coyote time
+    if (p.jumpBufferTimer > 0 && p.coyoteTimer > 0) {
       p.vy = cfg.jumpVelocity;
       p.onGround = false;
+      p.coyoteTimer = 0;
+      p.jumpBufferTimer = 0;
       p.landTimer = 0;
     }
 
-    // Gravity
-    p.vy += cfg.gravity * dt;
+    // Gravity with terminal velocity clamp
+    p.vy = Math.min(cfg.maxFallSpeed, p.vy + cfg.gravity * dt);
 
     // Integrate position
     p.x += p.vx * dt;
     p.y += p.vy * dt;
 
-    // Clamp to screen bounds
+    // Clamp to horizontal and top screen boundaries
     const halfW = cfg.width * 0.5;
-    if (p.x < halfW) p.x = halfW;
-    if (p.x > state.width - halfW) p.x = state.width - halfW;
+    if (p.x < halfW) {
+      p.x = halfW;
+      p.vx = 0;
+    } else if (p.x > state.width - halfW) {
+      p.x = state.width - halfW;
+      p.vx = 0;
+    }
+
+    if (p.y < 0) {
+      p.y = 0;
+      if (p.vy < 0) p.vy = 0;
+    }
 
     // Ground collision
     const wasOnGround = p.onGround;
@@ -252,7 +289,7 @@
       p.animState = "land";
     } else if (!p.onGround) {
       p.animState = p.vy < 0 ? "jump" : "fall";
-    } else if (Math.abs(p.vx) > 5) {
+    } else if (Math.abs(p.vx) > 12) {
       p.animState = "walk";
     } else {
       p.animState = "idle";
@@ -682,10 +719,22 @@
       case "ArrowUp":
       case "KeyW":
       case "Space":
+        if (isDown && !state.input.jump) {
+          state.player.jumpBufferTimer = CONFIG.player.jumpBufferTime;
+        }
         state.input.jump = isDown;
         if (isDown) e.preventDefault();
         break;
     }
+  }
+
+  /**
+   * Clear all active input flags (e.g., when window loses focus).
+   */
+  function resetInput() {
+    state.input.left = false;
+    state.input.right = false;
+    state.input.jump = false;
   }
 
   /**
@@ -701,6 +750,7 @@
     window.addEventListener("resize", resizeCanvas);
     window.addEventListener("keydown", (e) => handleKey(e, true));
     window.addEventListener("keyup", (e) => handleKey(e, false));
+    window.addEventListener("blur", resetInput);
 
     state.isRunning = true;
     window.requestAnimationFrame(loop);
